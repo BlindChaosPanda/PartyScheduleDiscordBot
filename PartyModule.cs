@@ -1,5 +1,6 @@
 ﻿using Discord;
 using Discord.Interactions;
+using Discord.Net;
 using Discord.WebSocket;
 using Microsoft.EntityFrameworkCore;
 using System;
@@ -12,31 +13,31 @@ namespace PartyBot
 {
     public class DateTimeAutocompleteHandler : AutocompleteHandler
     {
-        public override async Task<AutocompletionResult> GenerateSuggestionsAsync(
+        public override Task<AutocompletionResult> GenerateSuggestionsAsync(
             IInteractionContext context,
             IAutocompleteInteraction autocompleteInteraction,
             IParameterInfo parameter,
             IServiceProvider services)
         {
-            var now = DateTime.Now;
+            var rigaZone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Riga");
+            var now = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, rigaZone);
             var userInput = autocompleteInteraction.Data.Current.Value?.ToString() ?? "";
 
             var suggestions = new List<AutocompleteResult>
             {
-                new($"In 2 mins ({now.AddMinutes(2):yyyy-MM-dd HH:mm})", value : now.AddMinutes(2).ToString("yyyy-MM-dd HH:mm")),
-                new($"In 15 mins ({now.AddMinutes(15):yyyy-MM-dd HH:mm})", value : now.AddMinutes(15).ToString("yyyy-MM-dd HH:mm")),
-                new($"In 1 hour ({now.AddHours(1):yyyy-MM-dd HH:mm})", value : now.AddHours(1).ToString("yyyy-MM-dd HH:mm")),
-                new($"Tonight 20:00 ({now:yyyy-MM-dd} 20:00)", value : $"{now:yyyy-MM-dd} 20:00"),
-                new($"Tomorrow 20:00 ({now.AddDays(1):yyyy-MM-dd} 20:00)", value : $"{now.AddDays(1):yyyy-MM-dd} 20:00")
+                new($"In 2 mins ({now.AddMinutes(2):yyyy-MM-dd HH:mm})", now.AddMinutes(2).ToString("yyyy-MM-dd HH:mm")),
+                new($"In 15 mins ({now.AddMinutes(15):yyyy-MM-dd HH:mm})", now.AddMinutes(15).ToString("yyyy-MM-dd HH:mm")),
+                new($"In 1 hour ({now.AddHours(1):yyyy-MM-dd HH:mm})", now.AddHours(1).ToString("yyyy-MM-dd HH:mm")),
+                new($"Tonight 20:00 ({now:yyyy-MM-dd} 20:00)", $"{now:yyyy-MM-dd} 20:00"),
+                new($"Tomorrow 20:00 ({now.AddDays(1):yyyy-MM-dd} 20:00)", $"{now.AddDays(1):yyyy-MM-dd} 20:00")
             };
 
-            // Filter suggestions if the user starts typing, while keeping their custom text editable
             var filtered = suggestions
                 .Where(s => s.Value.ToString()!.Contains(userInput, StringComparison.OrdinalIgnoreCase)
                          || s.Name.Contains(userInput, StringComparison.OrdinalIgnoreCase))
                 .Take(25);
 
-            return AutocompletionResult.FromSuccess(filtered);
+            return Task.FromResult(AutocompletionResult.FromSuccess(filtered));
         }
     }
 
@@ -53,7 +54,7 @@ namespace PartyBot
             {
                 channel = await guild.CreateTextChannelAsync(channelName, props =>
                 {
-                    props.Topic = "Upcoming scheduled game sessions.";
+                    props.Topic = "Upcoming scheduled sessions & events.";
                     props.PermissionOverwrites = new List<Overwrite>
                     {
                         new Overwrite(
@@ -83,25 +84,31 @@ namespace PartyBot
             return channel;
         }
 
-        [SlashCommand("schedule", "Schedule new game session")]
+        [SlashCommand("schedule", "Schedule a new session or event")]
         public async Task ScheduleCommand(
-            [Summary(description: "Name of the game")] string gameName,
+            [Summary("title", "Title of the session or event (e.g., game or 'Cinema evening')")] string title,
 
-            [Summary(description: "Date and Time in Riga time (YYYY-MM-DD HH:MM)")]
+            [Summary("datetime", "Date and Time in Riga time (YYYY-MM-DD HH:MM)")]
             [Autocomplete(typeof(DateTimeAutocompleteHandler))] string dateTime,
 
-            [Summary(description: "Maximum number of players (50 max)")][MinValue(2)][MaxValue(50)] int maxPlayers)
+            [Summary("max-players", "Maximum number of participants (2-50)")][MinValue(2)][MaxValue(50)] int maxPlayers,
+
+            [Summary("description", "Optional details (e.g., 'Bring snacks!')")] string? description = null)
         {
-            if (!DateTimeOffset.TryParseExact(
+            var rigaZone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Riga");
+
+            if (!DateTime.TryParseExact(
                     dateTime,
                     "yyyy-MM-dd HH:mm",
                     CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeLocal,
-                    out var parsedTime))
+                    DateTimeStyles.None,
+                    out var localDateTime))
             {
                 await RespondAsync("Invalid date/time format! Format: 'YYYY-MM-DD HH:MM'", ephemeral: true);
                 return;
             }
+
+            var parsedTime = new DateTimeOffset(localDateTime, rigaZone.GetUtcOffset(localDateTime));
 
             if (parsedTime <= DateTimeOffset.UtcNow)
             {
@@ -109,12 +116,10 @@ namespace PartyBot
                 return;
             }
 
-            // Channel creation can take longer than Discord's 3 second limit, so acknowledge first.
             await DeferAsync(ephemeral: true);
 
             using var db = new BotDbContext();
 
-            // One session per user per server (pending or running).
             var existing = await db.Sessions
                 .FirstOrDefaultAsync(s => s.GuildId == Context.Guild.Id && s.CreatorId == Context.User.Id);
 
@@ -128,13 +133,17 @@ namespace PartyBot
                 return;
             }
 
-            long unixSeconds = parsedTime.ToUnixTimeSeconds();
-
-            var embed = new EmbedBuilder()
-                .WithTitle(gameName)
-                .WithDescription($"Scheduled for: <t:{unixSeconds}:F> (<t:{unixSeconds}:R>)")
-                .AddField($"Players (1/{maxPlayers})", $"<@{Context.User.Id}>")
-                .Build();
+            var session = new GameSession
+            {
+                GuildId = Context.Guild.Id,
+                ChannelId = 0,
+                GameName = title,
+                Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim(),
+                ScheduledUtc = parsedTime.UtcDateTime,
+                MaxPlayers = maxPlayers,
+                CreatorId = Context.User.Id,
+                PlayerIds = new List<ulong> { Context.User.Id }
+            };
 
             var component = new ComponentBuilder()
                 .WithButton("Join", "party_join", ButtonStyle.Success)
@@ -143,19 +152,14 @@ namespace PartyBot
                 .Build();
 
             var scheduleChannel = await GetOrCreateScheduleChannelAsync(Context.Guild);
-            var message = await scheduleChannel.SendMessageAsync(embed: embed, components: component);
+            var message = await scheduleChannel.SendMessageAsync(
+                embed: SessionScheduler.BuildScheduledCardEmbed(session),
+                components: component);
 
-            db.Sessions.Add(new GameSession
-            {
-                MessageId = message.Id,
-                GuildId = Context.Guild.Id,
-                ChannelId = scheduleChannel.Id,
-                GameName = gameName,
-                ScheduledUtc = parsedTime.UtcDateTime,
-                MaxPlayers = maxPlayers,
-                CreatorId = Context.User.Id,
-                PlayerIds = new List<ulong> { Context.User.Id }
-            });
+            session.MessageId = message.Id;
+            session.ChannelId = scheduleChannel.Id;
+
+            db.Sessions.Add(session);
             await db.SaveChangesAsync();
 
             await FollowupAsync($"Session scheduled in <#{scheduleChannel.Id}>!", ephemeral: true);
@@ -175,28 +179,37 @@ namespace PartyBot
                 return;
             }
 
-            bool isAdmin = (Context.User as SocketGuildUser)?.GuildPermissions.ManageMessages ?? false;
+            bool isAdmin = (Context.User as SocketGuildUser)?.GuildPermissions.Administrator ?? false;
 
             if (Context.User.Id != sess.CreatorId && !isAdmin)
             {
-                await RespondAsync("Only the schedule creator or an admin can cancel this session.", ephemeral: true);
+                await RespondAsync("Only the party owner or a server admin can cancel this session.", ephemeral: true);
                 return;
             }
 
-            // A started session owns a voice channel; the scheduler removes both
-            // once the channel has been empty for a while.
-            if (sess.IsStarted)
+            if (sess.IsStarted && sess.VoiceChannelId.HasValue)
             {
-                await RespondAsync(
-                    "This session has already started. It will be removed automatically once the voice channel is empty.",
-                    ephemeral: true);
-                return;
+                var voiceChannel = Context.Guild.GetVoiceChannel(sess.VoiceChannelId.Value);
+                if (voiceChannel != null)
+                {
+                    try
+                    {
+                        await voiceChannel.DeleteAsync();
+                    }
+                    catch (HttpException) { /* already deleted */ }
+                }
             }
 
             db.Sessions.Remove(sess);
             await db.SaveChangesAsync();
-            await component.Message.DeleteAsync();
-            await RespondAsync("Session canceled.", ephemeral: true);
+
+            try
+            {
+                await component.Message.DeleteAsync();
+            }
+            catch (HttpException) { /* already deleted */ }
+
+            await RespondAsync("Session canceled and cleaned up.", ephemeral: true);
         }
 
         [ComponentInteraction("party_join")]
@@ -215,7 +228,7 @@ namespace PartyBot
 
             if (sess.IsStarted)
             {
-                await RespondAsync("This session has already started. Ask the organizer if you want to join late.", ephemeral: true);
+                await RespondAsync("This session has already started. Use 'Request to join' instead.", ephemeral: true);
                 return;
             }
 
@@ -231,18 +244,8 @@ namespace PartyBot
             }
 
             sess.PlayerIds.Add(Context.User.Id);
-
-            string playerMentions = string.Join("\n", sess.PlayerIds.Select(id => $"<@{id}>"));
-            var unixSecs = new DateTimeOffset(sess.ScheduledUtc, TimeSpan.Zero).ToUnixTimeSeconds();
-
-            var updatedEmbed = new EmbedBuilder()
-                .WithTitle(sess.GameName)
-                .WithDescription($"Scheduled for: <t:{unixSecs}:F> (<t:{unixSecs}:R>)")
-                .AddField($"Players ({sess.PlayerIds.Count}/{sess.MaxPlayers})", playerMentions)
-                .Build();
-
             await db.SaveChangesAsync();
-            await component.UpdateAsync(msg => msg.Embed = updatedEmbed);
+            await component.UpdateAsync(msg => msg.Embed = SessionScheduler.BuildScheduledCardEmbed(sess));
         }
 
         [ComponentInteraction("party_leave")]
@@ -275,20 +278,264 @@ namespace PartyBot
                 return;
             }
 
-            string playerMentions = sess.PlayerIds.Count > 0
-                ? string.Join("\n", sess.PlayerIds.Select(id => $"<@{id}>"))
-                : "None yet";
+            await db.SaveChangesAsync();
+            await component.UpdateAsync(msg => msg.Embed = SessionScheduler.BuildScheduledCardEmbed(sess));
+        }
 
-            var unixSecs = new DateTimeOffset(sess.ScheduledUtc, TimeSpan.Zero).ToUnixTimeSeconds();
+        // ------------------------------------------------------------------
+        // Owner-Only Voice Channel Control Panel
+        // ------------------------------------------------------------------
 
-            var updatedEmbed = new EmbedBuilder()
-                .WithTitle(sess.GameName)
-                .WithDescription($"Scheduled for: <t:{unixSecs}:F> (<t:{unixSecs}:R>)")
-                .AddField($"Players ({sess.PlayerIds.Count}/{sess.MaxPlayers})", playerMentions)
+        [ComponentInteraction("vc_state_private")]
+        public Task SetVoicePrivate() => UpdateVoiceStateAsync(isPrivate: true, isVisible: false, isLocked: true);
+
+        [ComponentInteraction("vc_state_visible_locked")]
+        public Task SetVoiceVisibleLocked() => UpdateVoiceStateAsync(isPrivate: false, isVisible: true, isLocked: true);
+
+        [ComponentInteraction("vc_state_unlocked")]
+        public Task SetVoiceUnlocked() => UpdateVoiceStateAsync(isPrivate: false, isVisible: true, isLocked: false);
+
+        private async Task UpdateVoiceStateAsync(bool isPrivate, bool isVisible, bool isLocked)
+        {
+            var component = (SocketMessageComponent)Context.Interaction;
+
+            using var db = new BotDbContext();
+            var sess = await db.Sessions.FirstOrDefaultAsync(s => s.VoiceChannelId == component.Channel.Id);
+
+            if (sess == null || !sess.VoiceChannelId.HasValue)
+            {
+                await RespondAsync("Active session for this voice channel was not found.", ephemeral: true);
+                return;
+            }
+
+            if (Context.User.Id != sess.CreatorId)
+            {
+                await RespondAsync("Only the party owner can change the voice channel controls.", ephemeral: true);
+                return;
+            }
+
+            var voiceChannel = Context.Guild.GetVoiceChannel(sess.VoiceChannelId.Value);
+            if (voiceChannel == null)
+            {
+                await RespondAsync("Voice channel no longer exists.", ephemeral: true);
+                return;
+            }
+
+            PermValue everyoneView = isPrivate ? PermValue.Deny : (isVisible ? PermValue.Allow : PermValue.Deny);
+            PermValue everyoneConnect = (!isPrivate && !isLocked) ? PermValue.Allow : PermValue.Deny;
+
+            await voiceChannel.AddPermissionOverwriteAsync(
+                Context.Guild.EveryoneRole,
+                new OverwritePermissions(viewChannel: everyoneView, connect: everyoneConnect));
+
+            sess.IsPrivate = isPrivate;
+            sess.IsVisible = isVisible;
+            sess.IsLocked = isLocked;
+            await db.SaveChangesAsync();
+
+            await component.UpdateAsync(msg =>
+            {
+                msg.Embed = SessionScheduler.BuildControlPanelEmbed(sess);
+                msg.Components = SessionScheduler.BuildControlPanelComponents(sess);
+            });
+        }
+
+        // ------------------------------------------------------------------
+        // Late Join Requests ("Request to join" -> "Accept" / "Decline")
+        // ------------------------------------------------------------------
+
+        [ComponentInteraction("join_request")]
+        public async Task RequestToJoin()
+        {
+            var component = (SocketMessageComponent)Context.Interaction;
+
+            using var db = new BotDbContext();
+            var sess = await db.Sessions.FindAsync(component.Message.Id);
+
+            if (sess == null || !sess.IsStarted || !sess.VoiceChannelId.HasValue)
+            {
+                await RespondAsync("This session is no longer active.", ephemeral: true);
+                return;
+            }
+
+            if (sess.PlayerIds.Contains(Context.User.Id))
+            {
+                await RespondAsync("You already have access to this party!", ephemeral: true);
+                return;
+            }
+
+            var voiceChannel = Context.Guild.GetVoiceChannel(sess.VoiceChannelId.Value);
+            if (voiceChannel == null)
+            {
+                await RespondAsync("The voice channel for this session no longer exists.", ephemeral: true);
+                return;
+            }
+
+            string capacityNote = sess.PlayerIds.Count >= sess.MaxPlayers
+                ? "\n*Party is currently at max size — accepting will increase max capacity.*"
+                : "";
+
+            var reqEmbed = new EmbedBuilder()
+                .WithTitle("🙋 Late Join Request")
+                .WithColor(Color.Orange)
+                .WithDescription($"<@{Context.User.Id}> wants to join **{sess.GameName}**.\nParty owner: <@{sess.CreatorId}>{capacityNote}")
+                .AddField("Current Roster", $"{sess.PlayerIds.Count}/{sess.MaxPlayers}")
                 .Build();
 
-            await db.SaveChangesAsync();
-            await component.UpdateAsync(msg => msg.Embed = updatedEmbed);
+            var reqComponents = new ComponentBuilder()
+                .WithButton("Accept", $"join_accept:{Context.User.Id}", ButtonStyle.Success)
+                .WithButton("Decline", $"join_decline:{Context.User.Id}", ButtonStyle.Danger)
+                .Build();
+
+            await voiceChannel.SendMessageAsync(
+                text: $"<@{sess.CreatorId}>",
+                embed: reqEmbed,
+                components: reqComponents);
+
+            await RespondAsync($"Join request sent to <@{sess.CreatorId}> inside <#{voiceChannel.Id}>!", ephemeral: true);
+        }
+
+        [ComponentInteraction("join_accept:*")]
+        public async Task AcceptJoinRequest(string requesterIdRaw)
+        {
+            var component = (SocketMessageComponent)Context.Interaction;
+
+            if (!ulong.TryParse(requesterIdRaw, out ulong requesterId))
+            {
+                await RespondAsync("Invalid join request.", ephemeral: true);
+                return;
+            }
+
+            using var db = new BotDbContext();
+            var sess = await db.Sessions.FirstOrDefaultAsync(s => s.VoiceChannelId == component.Channel.Id);
+
+            if (sess == null || !sess.VoiceChannelId.HasValue)
+            {
+                await RespondAsync("Session not found.", ephemeral: true);
+                return;
+            }
+
+            if (Context.User.Id != sess.CreatorId)
+            {
+                await RespondAsync("Only the party owner can accept or decline join requests.", ephemeral: true);
+                return;
+            }
+
+            var voiceChannel = Context.Guild.GetVoiceChannel(sess.VoiceChannelId.Value);
+            if (voiceChannel == null)
+            {
+                await RespondAsync("Voice channel no longer exists.", ephemeral: true);
+                return;
+            }
+
+            IGuildUser? targetUser = (IGuildUser?)Context.Guild.GetUser(requesterId)
+                                    ?? await Context.Client.Rest.GetGuildUserAsync(Context.Guild.Id, requesterId);
+
+            if (targetUser != null)
+            {
+                await voiceChannel.AddPermissionOverwriteAsync(targetUser, new OverwritePermissions(
+                    viewChannel: PermValue.Allow,
+                    connect: PermValue.Allow));
+            }
+
+            bool rosterChanged = false;
+            if (!sess.PlayerIds.Contains(requesterId))
+            {
+                sess.PlayerIds.Add(requesterId);
+                rosterChanged = true;
+            }
+
+            int desiredMax = Math.Max(sess.MaxPlayers, sess.PlayerIds.Count);
+            if (desiredMax > sess.MaxPlayers)
+            {
+                sess.MaxPlayers = desiredMax;
+                rosterChanged = true;
+
+                try
+                {
+                    await voiceChannel.ModifyAsync(props => props.UserLimit = sess.MaxPlayers);
+                }
+                catch (HttpException) { /* ignore user limit sync issues */ }
+            }
+
+            if (rosterChanged)
+            {
+                await db.SaveChangesAsync();
+                await RefreshStartedCardAsync(sess);
+            }
+
+            var acceptedEmbed = new EmbedBuilder()
+                .WithTitle("✅ Join Request Accepted")
+                .WithColor(Color.Green)
+                .WithDescription($"<@{requesterId}> was granted access to <#{voiceChannel.Id}> by <@{Context.User.Id}> (Roster: {sess.PlayerIds.Count}/{sess.MaxPlayers}).")
+                .Build();
+
+            await component.UpdateAsync(msg =>
+            {
+                msg.Content = null;
+                msg.Embed = acceptedEmbed;
+                msg.Components = new ComponentBuilder().Build();
+            });
+        }
+
+        [ComponentInteraction("join_decline:*")]
+        public async Task DeclineJoinRequest(string requesterIdRaw)
+        {
+            var component = (SocketMessageComponent)Context.Interaction;
+
+            if (!ulong.TryParse(requesterIdRaw, out ulong requesterId))
+            {
+                await RespondAsync("Invalid join request.", ephemeral: true);
+                return;
+            }
+
+            using var db = new BotDbContext();
+            var sess = await db.Sessions.FirstOrDefaultAsync(s => s.VoiceChannelId == component.Channel.Id);
+
+            if (sess == null)
+            {
+                await RespondAsync("Session not found.", ephemeral: true);
+                return;
+            }
+
+            if (Context.User.Id != sess.CreatorId)
+            {
+                await RespondAsync("Only the party owner can accept or decline join requests.", ephemeral: true);
+                return;
+            }
+
+            var declinedEmbed = new EmbedBuilder()
+                .WithTitle("❌ Join Request Declined")
+                .WithColor(Color.Red)
+                .WithDescription($"<@{requesterId}>'s request was declined by <@{Context.User.Id}>.")
+                .Build();
+
+            await component.UpdateAsync(msg =>
+            {
+                msg.Content = null;
+                msg.Embed = declinedEmbed;
+                msg.Components = new ComponentBuilder().Build();
+            });
+        }
+
+        private async Task RefreshStartedCardAsync(GameSession sess)
+        {
+            try
+            {
+                var scheduleChannel = Context.Guild.GetTextChannel(sess.ChannelId);
+                if (scheduleChannel != null && await scheduleChannel.GetMessageAsync(sess.MessageId) is IUserMessage cardMessage)
+                {
+                    await cardMessage.ModifyAsync(msg =>
+                    {
+                        msg.Embed = SessionScheduler.BuildStartedCardEmbed(sess);
+                        msg.Components = SessionScheduler.BuildStartedCardComponents();
+                    });
+                }
+            }
+            catch
+            {
+                // Ignore card refresh issues
+            }
         }
     }
 }

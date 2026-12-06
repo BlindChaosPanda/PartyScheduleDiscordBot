@@ -1,8 +1,9 @@
 ﻿using Discord;
-using Discord.WebSocket;
 using Discord.Interactions;
-using System.Reflection;
+using Discord.WebSocket;
 using PartyBot;
+using System.Reflection;
+using System.Threading.Tasks;
 
 public class Program
 {
@@ -12,7 +13,8 @@ public class Program
 
     public static async Task Main()
     {
-        string token = Environment.GetEnvironmentVariable("DISCORD_TOKEN") ?? throw new Exception("Bot token not found!");
+        string token = Environment.GetEnvironmentVariable("DISCORD_TOKEN")
+            ?? throw new System.Exception("Bot token not found!");
 
         var config = new DiscordSocketConfig
         {
@@ -44,13 +46,13 @@ public class Program
 
     private static Task Log(LogMessage msg)
     {
-        Console.WriteLine(msg.ToString());
+        System.Console.WriteLine(msg.ToString());
         return Task.CompletedTask;
     }
 
     private static async Task ReadyAsync()
     {
-        if (_modulesLoaded) return; // Ready can fire again after a reconnect
+        if (_modulesLoaded) return;
         _modulesLoaded = true;
 
         await _interactions.AddModulesAsync(Assembly.GetEntryAssembly(), null);
@@ -65,11 +67,11 @@ public class Program
             var result = await _interactions.ExecuteCommandAsync(context, null);
 
             if (!result.IsSuccess)
-                Console.WriteLine($"[Interaction] {result.Error}: {result.ErrorReason}");
+                System.Console.WriteLine($"[Interaction] {result.Error}: {result.ErrorReason}");
         }
-        catch (Exception ex)
+        catch (System.Exception ex)
         {
-            Console.WriteLine($"[Interaction Error] {ex}");
+            System.Console.WriteLine($"[Interaction Error] {ex}");
         }
     }
 }

@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "PartyBot": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "DISCORD_TOKEN": "MTU3MTgxMDk1OTE0Njg3NzAyOA.GkaarE.sdzQDPDq4u2MxRPov1pmJy3Q-GvCgP4RyClFYA"
+      }
+    }
+  }
+}

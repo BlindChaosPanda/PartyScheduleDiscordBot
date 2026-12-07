@@ -72,7 +72,7 @@ PartyBot/
 
 ## Getting Started
 
-https://discord.com/oauth2/authorize?client_id=1571810959146877028&permissions=1141776&integration_type=0&scope=bot+applications.commands
+[![Invite PartyBot](https://img.shields.io/badge/Invite_PartyBot-Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.com/oauth2/authorize?client_id=1571810959146877028&permissions=1141776&integration_type=0&scope=bot+applications.commands)
 
 OR
 

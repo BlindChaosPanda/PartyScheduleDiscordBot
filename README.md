@@ -72,6 +72,10 @@ PartyBot/
 
 ## Getting Started
 
+https://discord.com/oauth2/authorize?client_id=1571810959146877028&permissions=1141776&integration_type=0&scope=bot+applications.commands
+
+OR
+
 ### 1. Clone the Repository
 
 ```bash

@@ -53,7 +53,7 @@ PartyBot/
 
 ## Prerequisites
 
-- [.NET 8 SDK](https://dotnet.microsoft.com/download) (or matching .NET runtime for deployment)
+- [.NET 9 SDK](https://dotnet.microsoft.com/download) (or matching .NET runtime for deployment)
 - A Discord Bot Token from the [Discord Developer Portal](https://discord.com/developers/applications)
 
 ### Required Bot Permissions & Intents

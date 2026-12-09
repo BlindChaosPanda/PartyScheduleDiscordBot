@@ -321,17 +321,58 @@ namespace PartyBot
                 return;
             }
 
+            bool isUnlocked = !isPrivate && !isLocked;
+
             PermValue everyoneView = isPrivate ? PermValue.Deny : (isVisible ? PermValue.Allow : PermValue.Deny);
-            PermValue everyoneConnect = (!isPrivate && !isLocked) ? PermValue.Allow : PermValue.Deny;
+            PermValue everyoneConnect = isUnlocked ? PermValue.Allow : PermValue.Deny;
 
             await voiceChannel.AddPermissionOverwriteAsync(
                 Context.Guild.EveryoneRole,
                 new OverwritePermissions(viewChannel: everyoneView, connect: everyoneConnect));
 
+            if (isUnlocked)
+            {
+                await voiceChannel.ModifyAsync(props => props.UserLimit = (int?)null);
+            }
+            else if (isPrivate)
+            {
+                foreach (ulong playerId in sess.PlayerIds.Union(new[] { sess.CreatorId }))
+                {
+                    try
+                    {
+                        IGuildUser? member = (IGuildUser?)Context.Guild.GetUser(playerId)
+                                             ?? await Context.Client.Rest.GetGuildUserAsync(Context.Guild.Id, playerId);
+
+                        if (member != null && Context.Guild.OwnerId != playerId && !member.GuildPermissions.Administrator)
+                        {
+                            await voiceChannel.AddPermissionOverwriteAsync(member, new OverwritePermissions(
+                                viewChannel: PermValue.Allow,
+                                connect: PermValue.Allow));
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore individual overwrite errors
+                    }
+                }
+
+                int targetLimit = Math.Clamp(Math.Max(sess.MaxPlayers, sess.PlayerIds.Count), 1, 99);
+                sess.MaxPlayers = targetLimit;
+                await voiceChannel.ModifyAsync(props => props.UserLimit = targetLimit);
+            }
+            else
+            {
+                int targetLimit = Math.Clamp(Math.Max(sess.MaxPlayers, sess.PlayerIds.Count), 1, 99);
+                sess.MaxPlayers = targetLimit;
+                await voiceChannel.ModifyAsync(props => props.UserLimit = targetLimit);
+            }
+
             sess.IsPrivate = isPrivate;
             sess.IsVisible = isVisible;
             sess.IsLocked = isLocked;
             await db.SaveChangesAsync();
+
+            await RefreshStartedCardAsync(sess);
 
             await component.UpdateAsync(msg =>
             {
@@ -445,7 +486,7 @@ namespace PartyBot
                 rosterChanged = true;
             }
 
-            int desiredMax = Math.Max(sess.MaxPlayers, sess.PlayerIds.Count);
+            int desiredMax = Math.Clamp(Math.Max(sess.MaxPlayers, sess.PlayerIds.Count), 1, 99);
             if (desiredMax > sess.MaxPlayers)
             {
                 sess.MaxPlayers = desiredMax;
